@@ -1,0 +1,41 @@
+# Python
+**/__pycache__
+*.pyc
+env/
+
+# IDE
+.idea/
+.vscode/
+
+# Rendered output
+/rendered
+/rendered_tracks/
+/*.png
+
+# Training artifacts
+checkpoints/
+checkpoints_warp/
+best_model/
+best_model_warp/
+tb_logs/
+
+# Local config/results
+aigp_settings.json
+bench_results.txt
+drivers/rl_weights.npz
+
+# Misc
+final_racing_model_warp.zip
+rl_racing_driver_guide.md
+view_track.py
+rl_training/TRAINING_GUIDE.md
+rl_training/mjwarp_implementation_plan-2.md
+
+# Original repo (FT-Autonomous/ft_grandprix)
+README.md
+pyproject.toml
+requirements.txt
+uv.lock
+images/
+ft_grandprix/
+template/
