@@ -22,3 +22,7 @@ SAC reinforcement learning pipeline for training a racing driver in a headless M
 - **generate_tracks.py** — prepares multiple tracks for multi-track training.
 
 I couldn't get the rl_driver.py working in time for the competition so I went with rr_reactive.py instead.
+
+## potential TODO
+- figure out why the rl didnt work
+- make a decent rl racer
