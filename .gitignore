@@ -32,7 +32,6 @@ rl_training/TRAINING_GUIDE.md
 rl_training/mjwarp_implementation_plan-2.md
 
 # Original repo (FT-Autonomous/ft_grandprix)
-README.md
 pyproject.toml
 requirements.txt
 uv.lock
