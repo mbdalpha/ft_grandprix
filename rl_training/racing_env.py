@@ -60,13 +60,13 @@ class FTGrandPrixEnv(gym.Env):
 
     metadata = {"render_modes": []}
 
-    MAX_RANGE = 10.0
+    MAX_RANGE = 20.0
     STEER_MAX = 0.8
     MAX_SPEED = 20.0
-    ACTION_REPEAT = 10        # 250Hz / 10 = 25Hz decisions (mushr timestep=0.004)
-    MAX_EPISODE_STEPS = 2000  # 80s sim time at 25Hz
+    ACTION_REPEAT = 5         # 250Hz / 5 = 50Hz decisions (mushr timestep=0.004)
+    MAX_EPISODE_STEPS = 2500  # 50s sim time at 50Hz
     OFF_TRACK_DIST = 1.6
-    NO_PROGRESS_PATIENCE = 75
+    NO_PROGRESS_PATIENCE = 120
 
     def __init__(
         self,
@@ -351,7 +351,7 @@ class FTGrandPrixEnv(gym.Env):
         truncated = timeout
 
         reward = self._compute_reward(
-            progress_delta, cte, action, off_track, stuck, lap_completed,
+            progress_delta, body_vx, cte, action, off_track, stuck, lap_completed,
         )
 
         self._prev_action = action.copy()
@@ -390,14 +390,13 @@ class FTGrandPrixEnv(gym.Env):
         np.nan_to_num(obs, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
         return np.clip(obs, -1.0, 1.0)
 
-    def _compute_reward(self, progress_delta, cte, action, off_track, stuck, lap_completed):
-        # Pure time-optimal racing reward: maximize progress per step, no centerline penalty
-        # so the agent can cut apexes freely, plus a small time cost per step to push pace.
-        reward = 3.0 * progress_delta
-        reward -= 0.05  # time pressure: finish meters in fewer steps
-        reward -= 0.015 * abs(float(action[0] - self._prev_action[0]))
+    def _compute_reward(self, progress_delta, body_vx, cte, action, off_track, stuck, lap_completed):
+        spd = max(body_vx, 0.0)
+        reward = 2.0 * progress_delta * (1.0 + 0.5 * spd)
+        reward -= 0.08
+        reward -= 0.01 * abs(float(action[0] - self._prev_action[0]))
         if lap_completed:
-            reward += 15.0
+            reward += 25.0
         if off_track:
             reward -= 15.0
         if stuck:

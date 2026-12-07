@@ -89,13 +89,13 @@ def _batch_angle_wrap(a):
 
 class FTGrandPrixWarpEnv(VecEnv):
 
-    MAX_RANGE = 10.0
+    MAX_RANGE = 20.0
     STEER_MAX = 0.8
     DEFAULT_MAX_SPEED = 20.0
-    DEFAULT_ACTION_REPEAT = 10
-    MAX_EPISODE_STEPS = 2000
+    DEFAULT_ACTION_REPEAT = 5
+    MAX_EPISODE_STEPS = 2500
     OFF_TRACK_DIST = 1.6
-    NO_PROGRESS_PATIENCE = 75
+    NO_PROGRESS_PATIENCE = 120
 
     def __init__(
         self,
@@ -386,7 +386,7 @@ class FTGrandPrixWarpEnv(VecEnv):
             wz = np.where(nan_state, 0.0, wz)
 
         rewards = self._compute_rewards(
-            progress_delta, cte, actions, off_track, stuck,
+            progress_delta, body_vx, cte, actions, off_track, stuck,
         )
         rewards += self._lap_bonus
 
@@ -525,12 +525,14 @@ class FTGrandPrixWarpEnv(VecEnv):
         np.nan_to_num(obs, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
         return np.clip(obs, -1.0, 1.0)
 
-    def _compute_rewards(self, progress_delta, cte, actions, off_track, stuck):
-        # High-pace time-optimal reward: break-even ~1.8 m/s, strong incentive for 4+ m/s
-        rewards = 3.5 * progress_delta
-        rewards -= 0.25
+    def _compute_rewards(self, progress_delta, body_vx, cte, actions, off_track, stuck):
+        # Convex speed-weighted progress reward at 50Hz: fast laps earn ~2.5-3x more
+        # per lap than slow cruising, with no centerline penalty so it cuts apexes.
+        spd = np.maximum(body_vx, 0.0)
+        rewards = 2.0 * progress_delta * (1.0 + 0.5 * spd)
+        rewards -= 0.08
         steer_delta = np.abs(actions[:, 0] - self._prev_actions[:, 0])
-        rewards -= 0.015 * steer_delta
+        rewards -= 0.01 * steer_delta
         rewards[off_track] -= 15.0
         rewards[stuck] -= 8.0
         return rewards
