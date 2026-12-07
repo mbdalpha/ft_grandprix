@@ -355,8 +355,8 @@ class FTGrandPrixWarpEnv(VecEnv):
         if lap_done.any():
             lap_steps = self._step_counts[lap_done] - self._lap_start_steps[lap_done]
             lap_times = lap_steps * dt
-            # strong speed bonus for shaving seconds below 25s
-            self._lap_bonus[lap_done] = 20.0 + 30.0 * np.maximum(0.0, (25.0 - lap_times) / 10.0)
+            # strong speed bonus for shaving seconds below 23s
+            self._lap_bonus[lap_done] = 25.0 + 80.0 * np.maximum(0.0, (23.0 - lap_times) / 10.0)
             self._lap_start_steps[lap_done] = self._step_counts[lap_done]
             self._lap_progress_accumulated[lap_done] = 0.0
 
@@ -526,10 +526,9 @@ class FTGrandPrixWarpEnv(VecEnv):
         return np.clip(obs, -1.0, 1.0)
 
     def _compute_rewards(self, progress_delta, cte, actions, off_track, stuck):
-        # High-pace time-optimal reward: cruising below 1.5 m/s yields <= 0;
-        # faster laps earn sharply higher per-step + lap-time bonuses.
-        rewards = 3.0 * progress_delta
-        rewards -= 0.18
+        # High-pace time-optimal reward: break-even ~1.8 m/s, strong incentive for 4+ m/s
+        rewards = 3.5 * progress_delta
+        rewards -= 0.25
         steer_delta = np.abs(actions[:, 0] - self._prev_actions[:, 0])
         rewards -= 0.015 * steer_delta
         rewards[off_track] -= 15.0

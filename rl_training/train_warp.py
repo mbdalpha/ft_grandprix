@@ -60,6 +60,7 @@ def main():
     parser.add_argument("--max-speed", type=float, default=10.0)
     parser.add_argument("--net-arch", type=int, nargs="+", default=[256, 256])
     parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--clip-range", type=float, default=0.2)
     parser.add_argument("--device", type=str, default="auto")
     parser.add_argument("--track-dirs", type=str, default=None)
     parser.add_argument("--track-rotate-freq", type=int, default=200_000)
@@ -118,10 +119,19 @@ def main():
     callbacks = CallbackList([eval_callback, checkpoint_callback])
 
     if args.resume:
-        print(f"Resuming from {args.resume}")
+        print(f"Resuming from {args.resume} (lr={args.lr}, clip_range={args.clip_range})")
         Algo = SAC if args.algo == "sac" else PPO
-        model = Algo.load(args.resume, env=env, device=args.device)
+        custom_objects = {
+            "learning_rate": args.lr,
+            "lr_schedule": lambda _: args.lr,
+        }
+        if args.algo == "ppo":
+            custom_objects["clip_range"] = lambda _: args.clip_range
+        model = Algo.load(args.resume, env=env, device=args.device, custom_objects=custom_objects)
         model.learning_rate = args.lr
+        model.lr_schedule = lambda _: args.lr
+        if args.algo == "ppo":
+            model.clip_range = lambda _: args.clip_range
     else:
         policy_kwargs = dict(net_arch=args.net_arch)
 

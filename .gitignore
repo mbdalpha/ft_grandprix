@@ -38,3 +38,8 @@ uv.lock
 images/
 ft_grandprix/
 template/
+
+# Local training artifacts & symlinks
+final_racing_model.zip
+ft_grandprix
+template
