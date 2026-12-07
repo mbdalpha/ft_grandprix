@@ -13,10 +13,11 @@ _weights_loaded = False
 _layers = []
 
 # defaults (overridden by metadata in rl_weights.npz when present)
-STEER_MAX = 0.8
-MAX_SPEED = 10.0
-MAX_RANGE = 10.0
-ACTION_REPEAT = 10
+STEER_MAX = 1.0
+MIN_SPEED = 0.0
+MAX_SPEED = 20.0
+MAX_RANGE = 20.0
+ACTION_REPEAT = 5
 TIMESTEP = 0.004
 _ACTIVATION = "relu"
 _SQUASH_OUTPUT = True
@@ -33,6 +34,8 @@ if os.path.exists(_WEIGHTS_PATH):
         _SQUASH_OUTPUT = bool(_w["meta_squash_output"]) if "meta_squash_output" in _w.files else True
         if "meta_max_speed" in _w.files:
             MAX_SPEED = float(_w["meta_max_speed"])
+        if "meta_min_speed" in _w.files:
+            MIN_SPEED = float(_w["meta_min_speed"])
         if "meta_steer_max" in _w.files:
             STEER_MAX = float(_w["meta_steer_max"])
         if "meta_max_range" in _w.files:
@@ -120,11 +123,11 @@ def _preprocess(ranges, state, prev_steer_norm, wz):
 def _scale_action(raw_action):
     # matches racing_env.py and racing_env_warp.py:
     #   steering in [-STEER_MAX, STEER_MAX]
-    #   speed    in [0, MAX_SPEED]
+    #   speed    in [MIN_SPEED, MAX_SPEED]
     a0 = float(np.clip(raw_action[0], -1.0, 1.0))
     a1 = float(np.clip(raw_action[1], -1.0, 1.0))
     steering = a0 * STEER_MAX
-    speed = (a1 + 1.0) / 2.0 * MAX_SPEED
+    speed = MIN_SPEED + (a1 + 1.0) / 2.0 * (MAX_SPEED - MIN_SPEED)
     return steering, speed
 
 

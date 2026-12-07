@@ -52,6 +52,7 @@ def _save_exported(layers, output_path, algo, activation, squash_output, meta, v
     params["meta_activation"] = np.array(activation)
     params["meta_squash_output"] = np.array(squash_output, dtype=np.bool_)
     params["meta_max_speed"] = np.array(meta["max_speed"], dtype=np.float32)
+    params["meta_min_speed"] = np.array(meta.get("min_speed", 0.0), dtype=np.float32)
     params["meta_steer_max"] = np.array(meta["steer_max"], dtype=np.float32)
     params["meta_max_range"] = np.array(meta["max_range"], dtype=np.float32)
     params["meta_action_repeat"] = np.array(meta["action_repeat"], dtype=np.int32)
@@ -98,15 +99,17 @@ def main():
     parser.add_argument("model_path")
     parser.add_argument("--output", "-o", default="drivers/rl_weights.npz")
     parser.add_argument("--algo", choices=["sac", "ppo"], default="ppo")
-    parser.add_argument("--max-speed", type=float, default=10.0)
-    parser.add_argument("--steer-max", type=float, default=0.8)
-    parser.add_argument("--max-range", type=float, default=10.0)
-    parser.add_argument("--action-repeat", type=int, default=10)
+    parser.add_argument("--max-speed", type=float, default=20.0)
+    parser.add_argument("--min-speed", type=float, default=-5.0)
+    parser.add_argument("--steer-max", type=float, default=1.0)
+    parser.add_argument("--max-range", type=float, default=20.0)
+    parser.add_argument("--action-repeat", type=int, default=5)
     parser.add_argument("--timestep", type=float, default=0.004)
     args = parser.parse_args()
 
     meta = {
         "max_speed": args.max_speed,
+        "min_speed": args.min_speed,
         "steer_max": args.steer_max,
         "max_range": args.max_range,
         "action_repeat": args.action_repeat,
