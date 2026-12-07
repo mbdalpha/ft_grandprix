@@ -89,13 +89,13 @@ def _batch_angle_wrap(a):
 
 class FTGrandPrixWarpEnv(VecEnv):
 
-    MAX_RANGE = 20.0
+    MAX_RANGE = 10.0
     STEER_MAX = 0.8
     DEFAULT_MAX_SPEED = 20.0
-    DEFAULT_ACTION_REPEAT = 5
-    MAX_EPISODE_STEPS = 2500
+    DEFAULT_ACTION_REPEAT = 10
+    MAX_EPISODE_STEPS = 2000
     OFF_TRACK_DIST = 1.6
-    NO_PROGRESS_PATIENCE = 120
+    NO_PROGRESS_PATIENCE = 75
 
     def __init__(
         self,
@@ -355,8 +355,8 @@ class FTGrandPrixWarpEnv(VecEnv):
         if lap_done.any():
             lap_steps = self._step_counts[lap_done] - self._lap_start_steps[lap_done]
             lap_times = lap_steps * dt
-            # strong speed bonus for shaving seconds below 23s
-            self._lap_bonus[lap_done] = 25.0 + 80.0 * np.maximum(0.0, (23.0 - lap_times) / 10.0)
+            # huge reward for shaving seconds below 23s (sub-20s gets +60+ per lap!)
+            self._lap_bonus[lap_done] = 30.0 + 100.0 * np.maximum(0.0, (23.0 - lap_times) / 10.0)
             self._lap_start_steps[lap_done] = self._step_counts[lap_done]
             self._lap_progress_accumulated[lap_done] = 0.0
 
@@ -526,15 +526,15 @@ class FTGrandPrixWarpEnv(VecEnv):
         return np.clip(obs, -1.0, 1.0)
 
     def _compute_rewards(self, progress_delta, body_vx, cte, actions, off_track, stuck):
-        # Convex speed-weighted progress reward at 50Hz: fast laps earn ~2.5-3x more
-        # per lap than slow cruising, with no centerline penalty so it cuts apexes.
+        # Convex speed-weighted progress reward with strong crash penalty (-50)
+        # so kamikazeing a straightaway is never profitable, while fast clean laps pay huge.
         spd = np.maximum(body_vx, 0.0)
-        rewards = 2.0 * progress_delta * (1.0 + 0.5 * spd)
-        rewards -= 0.08
+        rewards = 2.5 * progress_delta * (1.0 + 0.4 * spd)
+        rewards -= 0.15
         steer_delta = np.abs(actions[:, 0] - self._prev_actions[:, 0])
-        rewards -= 0.01 * steer_delta
-        rewards[off_track] -= 15.0
-        rewards[stuck] -= 8.0
+        rewards -= 0.015 * steer_delta
+        rewards[off_track] -= 50.0
+        rewards[stuck] -= 20.0
         return rewards
 
     def _batch_local_track_features(self, positions):

@@ -61,6 +61,8 @@ def main():
     parser.add_argument("--net-arch", type=int, nargs="+", default=[256, 256])
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--clip-range", type=float, default=0.2)
+    parser.add_argument("--ent-coef", type=float, default=0.002)
+    parser.add_argument("--reset-std", type=float, default=None)
     parser.add_argument("--device", type=str, default="auto")
     parser.add_argument("--track-dirs", type=str, default=None)
     parser.add_argument("--track-rotate-freq", type=int, default=200_000)
@@ -132,6 +134,12 @@ def main():
         model.lr_schedule = lambda _: args.lr
         if args.algo == "ppo":
             model.clip_range = lambda _: args.clip_range
+            model.ent_coef = args.ent_coef
+            if args.reset_std is not None and hasattr(model.policy, "log_std"):
+                import math, torch
+                with torch.no_grad():
+                    model.policy.log_std.fill_(math.log(args.reset_std))
+                print(f"Reset PPO policy std to {args.reset_std}")
     else:
         policy_kwargs = dict(net_arch=args.net_arch)
 

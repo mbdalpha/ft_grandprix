@@ -60,13 +60,13 @@ class FTGrandPrixEnv(gym.Env):
 
     metadata = {"render_modes": []}
 
-    MAX_RANGE = 20.0
+    MAX_RANGE = 10.0
     STEER_MAX = 0.8
     MAX_SPEED = 20.0
-    ACTION_REPEAT = 5         # 250Hz / 5 = 50Hz decisions (mushr timestep=0.004)
-    MAX_EPISODE_STEPS = 2500  # 50s sim time at 50Hz
+    ACTION_REPEAT = 10        # 250Hz / 10 = 25Hz decisions (mushr timestep=0.004)
+    MAX_EPISODE_STEPS = 2000  # 80s sim time at 25Hz
     OFF_TRACK_DIST = 1.6
-    NO_PROGRESS_PATIENCE = 120
+    NO_PROGRESS_PATIENCE = 75
 
     def __init__(
         self,
@@ -392,15 +392,15 @@ class FTGrandPrixEnv(gym.Env):
 
     def _compute_reward(self, progress_delta, body_vx, cte, action, off_track, stuck, lap_completed):
         spd = max(body_vx, 0.0)
-        reward = 2.0 * progress_delta * (1.0 + 0.5 * spd)
-        reward -= 0.08
-        reward -= 0.01 * abs(float(action[0] - self._prev_action[0]))
+        reward = 2.5 * progress_delta * (1.0 + 0.4 * spd)
+        reward -= 0.15
+        reward -= 0.015 * abs(float(action[0] - self._prev_action[0]))
         if lap_completed:
-            reward += 25.0
+            reward += 30.0
         if off_track:
-            reward -= 15.0
+            reward -= 50.0
         if stuck:
-            reward -= 8.0
+            reward -= 20.0
         return reward
 
     def _local_track_features(self, pos):
