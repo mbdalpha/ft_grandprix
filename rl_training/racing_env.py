@@ -60,14 +60,14 @@ class FTGrandPrixEnv(gym.Env):
 
     metadata = {"render_modes": []}
 
-    MAX_RANGE = 20.0
-    STEER_MAX = 1.0
-    MIN_SPEED = -5.0
+    MAX_RANGE = 10.0
+    STEER_MAX = 0.8
+    MIN_SPEED = 0.0
     MAX_SPEED = 20.0
-    ACTION_REPEAT = 5         # 250Hz / 5 = 50Hz decisions (mushr timestep=0.004)
-    MAX_EPISODE_STEPS = 3000  # 60s sim time at 50Hz
+    ACTION_REPEAT = 10        # 250Hz / 10 = 25Hz decisions (mushr timestep=0.004)
+    MAX_EPISODE_STEPS = 2000  # 80s sim time at 25Hz
     OFF_TRACK_DIST = 1.6
-    NO_PROGRESS_PATIENCE = 120
+    NO_PROGRESS_PATIENCE = 75
 
     def __init__(
         self,

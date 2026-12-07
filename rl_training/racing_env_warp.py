@@ -89,14 +89,14 @@ def _batch_angle_wrap(a):
 
 class FTGrandPrixWarpEnv(VecEnv):
 
-    MAX_RANGE = 20.0
-    STEER_MAX = 1.0
-    MIN_SPEED = -5.0
+    MAX_RANGE = 10.0
+    STEER_MAX = 0.8
+    MIN_SPEED = 0.0
     DEFAULT_MAX_SPEED = 20.0
-    DEFAULT_ACTION_REPEAT = 5
-    MAX_EPISODE_STEPS = 3000  # 60s sim time at 50Hz (3+ laps at <20s)
+    DEFAULT_ACTION_REPEAT = 10
+    MAX_EPISODE_STEPS = 2000
     OFF_TRACK_DIST = 1.6
-    NO_PROGRESS_PATIENCE = 120
+    NO_PROGRESS_PATIENCE = 75
 
     def __init__(
         self,
