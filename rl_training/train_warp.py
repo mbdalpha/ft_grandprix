@@ -18,6 +18,7 @@
 
 import os
 import sys
+import gc
 import argparse
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -50,18 +51,18 @@ def main():
     parser = argparse.ArgumentParser(
         description="Train RL racing driver (MJWarp GPU-batched)"
     )
-    parser.add_argument("--algo", choices=["sac", "ppo"], default="sac")
+    parser.add_argument("--algo", choices=["sac", "ppo"], default="ppo")
     parser.add_argument("--timesteps", type=int, default=2_000_000)
     parser.add_argument("--resume", type=str, default=None)
     parser.add_argument("--n-envs", type=int, default=256)
     parser.add_argument("--eval-envs", type=int, default=16)
-    parser.add_argument("--eval-freq", type=int, default=10_000)
-    parser.add_argument("--max-speed", type=float, default=20.0)
+    parser.add_argument("--eval-freq", type=int, default=50_000)
+    parser.add_argument("--max-speed", type=float, default=10.0)
     parser.add_argument("--net-arch", type=int, nargs="+", default=[256, 256])
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--device", type=str, default="auto")
     parser.add_argument("--track-dirs", type=str, default=None)
-    parser.add_argument("--track-rotate-freq", type=int, default=50_000)
+    parser.add_argument("--track-rotate-freq", type=int, default=200_000)
     args = parser.parse_args()
 
     track_dirs = None
@@ -130,11 +131,13 @@ def main():
                 env,
                 learning_rate=args.lr,
                 buffer_size=1_000_000,
-                batch_size=256,
+                batch_size=512,
                 tau=0.005,
                 gamma=0.99,
                 ent_coef="auto",
-                learning_starts=50_000,
+                train_freq=1,
+                gradient_steps=max(1, args.n_envs // 4),
+                learning_starts=10_000,
                 policy_kwargs=policy_kwargs,
                 tensorboard_log="tb_logs/",
                 verbose=1,
@@ -148,9 +151,9 @@ def main():
                 "MlpPolicy",
                 env,
                 learning_rate=args.lr,
-                n_steps=2048,
-                batch_size=64,
-                n_epochs=10,
+                n_steps=64,
+                batch_size=1024,
+                n_epochs=5,
                 gamma=0.99,
                 gae_lambda=0.95,
                 clip_range=0.2,
@@ -190,6 +193,7 @@ def _train_with_rotation(model, track_dirs, rng, total_steps, args, callbacks,
 
         print(f"\n  Track rotation → {track_name} ({chunk_steps} steps)")
 
+        old_env = model.get_env()
         env = FTGrandPrixWarpEnv(
             project_root=PROJECT_ROOT,
             n_envs=args.n_envs,
@@ -197,6 +201,10 @@ def _train_with_rotation(model, track_dirs, rng, total_steps, args, callbacks,
             rendered_dir=track_dir,
         )
         model.set_env(env)
+        if old_env is not None:
+            old_env.close()
+            del old_env
+            gc.collect()
 
         model.learn(
             total_timesteps=chunk_steps,

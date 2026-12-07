@@ -3,7 +3,7 @@
 #
 # usage:
 #   python -m rl_training.export_weights best_model/best_model.zip
-#   python -m rl_training.export_weights final_racing_model.zip --output drivers/rl_weights.npz
+#   python -m rl_training.export_weights final_racing_model.zip --algo ppo --output drivers/rl_weights.npz
 
 import os
 import sys
@@ -14,106 +14,109 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 os.chdir(PROJECT_ROOT)
 
+import torch.nn as nn
 from stable_baselines3 import SAC, PPO
 
 
-def export_sac(model_path, output_path):
-    model = SAC.load(model_path)
-    policy = model.policy
+def _activation_name(module_list):
+    for m in module_list.modules():
+        if isinstance(m, nn.Tanh):
+            return "tanh"
+        if isinstance(m, nn.ReLU):
+            return "relu"
+        if isinstance(m, nn.ELU):
+            return "elu"
+    return "relu"
 
+
+def _extract_linear_layers(modules):
+    layers = []
+    for mod in modules:
+        for m in mod.modules():
+            if isinstance(m, nn.Linear):
+                layers.append((
+                    m.weight.detach().cpu().numpy().astype(np.float32),
+                    m.bias.detach().cpu().numpy().astype(np.float32),
+                ))
+    return layers
+
+
+def _save_exported(layers, output_path, algo, activation, squash_output, meta, vec_norm=None):
     params = {}
+    for i, (W, b) in enumerate(layers):
+        params[f"layer_{i}_weight"] = W
+        params[f"layer_{i}_bias"] = b
 
-    for name, param in policy.actor.latent_pi.named_parameters():
-        key = f"latent_pi.{name}"
-        params[key] = param.detach().cpu().numpy()
+    params["meta_num_layers"] = np.array(len(layers), dtype=np.int32)
+    params["meta_algo"] = np.array(algo)
+    params["meta_activation"] = np.array(activation)
+    params["meta_squash_output"] = np.array(squash_output, dtype=np.bool_)
+    params["meta_max_speed"] = np.array(meta["max_speed"], dtype=np.float32)
+    params["meta_steer_max"] = np.array(meta["steer_max"], dtype=np.float32)
+    params["meta_max_range"] = np.array(meta["max_range"], dtype=np.float32)
+    params["meta_action_repeat"] = np.array(meta["action_repeat"], dtype=np.int32)
+    params["meta_timestep"] = np.array(meta["timestep"], dtype=np.float32)
 
-    for name, param in policy.actor.mu.named_parameters():
-        key = f"mu.{name}"
-        params[key] = param.detach().cpu().numpy()
-
-    # obs normalisation stats if using VecNormalize
-    if hasattr(model, "get_vec_normalize_env") and model.get_vec_normalize_env() is not None:
-        vec_norm = model.get_vec_normalize_env()
+    if vec_norm is not None:
         params["obs_mean"] = vec_norm.obs_rms.mean.astype(np.float32)
         params["obs_var"] = vec_norm.obs_rms.var.astype(np.float32)
 
     np.savez(output_path, **params)
-    print(f"Exported {len(params)} parameter arrays to {output_path}")
-    print("\nLayer shapes:")
-    for k, v in params.items():
-        print(f"  {k}: {v.shape}")
-
+    print(f"Exported {len(layers)} layers ({algo.upper()}, act={activation}, squash={squash_output}) to {output_path}")
+    for i, (W, b) in enumerate(layers):
+        print(f"  layer_{i}: W={W.shape}, b={b.shape}")
+    print(f"  meta: {meta}")
     return params
 
 
-def export_ppo(model_path, output_path):
-    model = PPO.load(model_path)
+def export_sac(model_path, output_path, meta):
+    model = SAC.load(model_path, device="cpu")
     policy = model.policy
-
-    params = {}
-    for name, param in policy.mlp_extractor.policy_net.named_parameters():
-        key = f"policy_net.{name}"
-        params[key] = param.detach().cpu().numpy()
-
-    for name, param in policy.action_net.named_parameters():
-        key = f"action_net.{name}"
-        params[key] = param.detach().cpu().numpy()
-
-    np.savez(output_path, **params)
-    print(f"Exported {len(params)} parameter arrays to {output_path}")
-    print("\nLayer shapes:")
-    for k, v in params.items():
-        print(f"  {k}: {v.shape}")
-
-    return params
+    layers = _extract_linear_layers([policy.actor.latent_pi, policy.actor.mu])
+    activation = _activation_name(policy.actor.latent_pi)
+    vec_norm = model.get_vec_normalize_env() if hasattr(model, "get_vec_normalize_env") else None
+    return _save_exported(
+        layers, output_path, algo="sac", activation=activation,
+        squash_output=True, meta=meta, vec_norm=vec_norm,
+    )
 
 
-def generate_driver_snippet(params, algo="sac"):
-    print("\n" + "=" * 60)
-    print("Paste this into your driver file (or use np.load):")
-    print("=" * 60)
-    print()
-    print('import numpy as np')
-    print()
-    print(f'# weights from {algo.upper()} model')
-    print('_w = np.load("drivers/rl_weights.npz")')
-    print()
-
-    weight_keys = sorted([k for k in params if "weight" in k])
-    bias_keys = sorted([k for k in params if "bias" in k])
-
-    for i, (wk, bk) in enumerate(zip(weight_keys, bias_keys)):
-        print(f'W{i} = _w["{wk}"]  # {params[wk].shape}')
-        print(f'b{i} = _w["{bk}"]  # {params[bk].shape}')
-    print()
-    print('def relu(x): return np.maximum(0, x)')
-    print()
-    print('def forward(obs):')
-    print('    x = obs')
-    for i in range(len(weight_keys)):
-        if i < len(weight_keys) - 1:
-            print(f'    x = relu(W{i} @ x + b{i})')
-        else:
-            print(f'    x = W{i} @ x + b{i}')
-    if algo == "sac":
-        print('    return np.tanh(x)  # SAC squashing')
-    else:
-        print('    return np.tanh(x)')
+def export_ppo(model_path, output_path, meta):
+    model = PPO.load(model_path, device="cpu")
+    policy = model.policy
+    layers = _extract_linear_layers([policy.mlp_extractor.policy_net, policy.action_net])
+    activation = _activation_name(policy.mlp_extractor.policy_net)
+    vec_norm = model.get_vec_normalize_env() if hasattr(model, "get_vec_normalize_env") else None
+    return _save_exported(
+        layers, output_path, algo="ppo", activation=activation,
+        squash_output=False, meta=meta, vec_norm=vec_norm,
+    )
 
 
 def main():
     parser = argparse.ArgumentParser(description="Export trained model weights")
     parser.add_argument("model_path")
     parser.add_argument("--output", "-o", default="drivers/rl_weights.npz")
-    parser.add_argument("--algo", choices=["sac", "ppo"], default="sac")
+    parser.add_argument("--algo", choices=["sac", "ppo"], default="ppo")
+    parser.add_argument("--max-speed", type=float, default=10.0)
+    parser.add_argument("--steer-max", type=float, default=0.8)
+    parser.add_argument("--max-range", type=float, default=10.0)
+    parser.add_argument("--action-repeat", type=int, default=10)
+    parser.add_argument("--timestep", type=float, default=0.004)
     args = parser.parse_args()
 
-    if args.algo == "sac":
-        params = export_sac(args.model_path, args.output)
-    else:
-        params = export_ppo(args.model_path, args.output)
+    meta = {
+        "max_speed": args.max_speed,
+        "steer_max": args.steer_max,
+        "max_range": args.max_range,
+        "action_repeat": args.action_repeat,
+        "timestep": args.timestep,
+    }
 
-    generate_driver_snippet(params, args.algo)
+    if args.algo == "sac":
+        export_sac(args.model_path, args.output, meta)
+    else:
+        export_ppo(args.model_path, args.output, meta)
 
 
 if __name__ == "__main__":

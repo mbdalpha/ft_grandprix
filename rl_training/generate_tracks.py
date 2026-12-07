@@ -67,7 +67,7 @@ def _prepare_track_assets(
         print(f"  Generating MJCF → {track_dir}/car.xml")
 
     produce_mjcf(
-        template_path=os.path.join(template_dir, "car.em.xml"),
+        template_path=os.path.join(template_dir, "mushr.em.xml"),
         cars=single_car,
         metadata_path=metadata_path,
         output_dir=track_dir,

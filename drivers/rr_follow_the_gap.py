@@ -116,7 +116,8 @@ class Driver:
             return 1.0
 
         # Angle of the furthest beam relative to forward (positive = left)
-        angle_off = math.radians((best_local_idx - self.SPEED_FOV) * 1.0)
+        deg_per_beam = 360.0 / len(ranges)
+        angle_off = math.radians((best_local_idx - self.SPEED_FOV) * deg_per_beam)
 
         # Project distance along the forward axis: far + aligned = fast, misaligned = slow
         forward_dist = best_dist * max(0.3, math.cos(angle_off))
@@ -137,7 +138,8 @@ class Driver:
         return gap_speed
 
     def _set_speed(self, state, target_speed):
-        speed = state.velocity[0]
+        vx, vy = state.velocity[0], state.velocity[1]
+        speed = math.cos(state.yaw) * vx + math.sin(state.yaw) * vy
         error = target_speed - speed
         if error < 0:
             return self.BRAKE_KP * error

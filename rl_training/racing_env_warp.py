@@ -90,13 +90,12 @@ def _batch_angle_wrap(a):
 class FTGrandPrixWarpEnv(VecEnv):
 
     MAX_RANGE = 10.0
-    STEER_MAX = 1.0
+    STEER_MAX = 0.8
     DEFAULT_MAX_SPEED = 20.0
-    DEFAULT_ACTION_REPEAT = 20
+    DEFAULT_ACTION_REPEAT = 10
     MAX_EPISODE_STEPS = 2000
-    OFF_TRACK_DIST = 1.5
-    NO_PROGRESS_PATIENCE = 50
-    LOOKAHEAD_WAYPOINTS = 5
+    OFF_TRACK_DIST = 1.6
+    NO_PROGRESS_PATIENCE = 75
 
     def __init__(
         self,
@@ -222,11 +221,15 @@ class FTGrandPrixWarpEnv(VecEnv):
 
         # init mjwarp on GPU
         self.mjw_model = mjwarp.put_model(self.mj_model)
+        if hasattr(self.mjw_model.opt, "warn_overflow"):
+            self.mjw_model.opt.warn_overflow = 0
         mj_data = mujoco.MjData(self.mj_model)
         self.mjw_data = mjwarp.put_data(self.mj_model, mj_data, nworld=n_envs)
 
         self._rng = np.random.default_rng(42)
+        self._closest_indices = np.zeros(n_envs, dtype=np.int32)
         self._prev_progress = np.zeros(n_envs, dtype=np.float64)
+        self._prev_yaws = np.zeros(n_envs, dtype=np.float64)
         self._prev_actions = np.zeros((n_envs, 2), dtype=np.float32)
         self._step_counts = np.zeros(n_envs, dtype=np.int32)
         self._no_progress_counts = np.zeros(n_envs, dtype=np.int32)
@@ -281,18 +284,16 @@ class FTGrandPrixWarpEnv(VecEnv):
         with _suppress_stderr():
             mjwarp.forward(self.mjw_model, self.mjw_data)
 
-        positions = np.column_stack([
-            self.raceline[wp_indices, 0],
-            self.raceline[wp_indices, 1],
-        ])
-        self._prev_progress = self._batch_progress(positions)
+        self._closest_indices = wp_indices.astype(np.int32)
+        self._prev_progress = self.raceline_cum_dist[wp_indices].copy()
+        self._prev_yaws = self.raceline_headings[wp_indices].copy()
         self._prev_actions[:] = 0.0
         self._step_counts[:] = 0
         self._no_progress_counts[:] = 0
         self._lap_progress_accumulated[:] = 0.0
         self._lap_start_steps[:] = 0
 
-        return self._compute_obs()
+        return self._compute_obs(wz_override=np.zeros(self.num_envs, dtype=np.float64))
 
     def step_async(self, actions):
         self._actions = np.clip(actions, -1.0, 1.0).astype(np.float32)
@@ -301,12 +302,7 @@ class FTGrandPrixWarpEnv(VecEnv):
         actions = self._actions
 
         steering = actions[:, 0] * self.STEER_MAX
-        # map action[-1..1] to speed[-1..max_speed] so agent can brake
-        speed = np.where(
-            actions[:, 1] < 0,
-            actions[:, 1],
-            actions[:, 1] * self.max_speed,
-        )
+        speed = (actions[:, 1] + 1.0) / 2.0 * self.max_speed
 
         ctrl = np.zeros((self.num_envs, self.nu), dtype=np.float32)
         ctrl[:, self.fwd_actuator_id] = speed
@@ -329,17 +325,19 @@ class FTGrandPrixWarpEnv(VecEnv):
 
         va = self.qvel_adr
         vel_world = qvel[:, va : va + 2]
-        wz = qvel[:, va + 5]
 
         yaws = _batch_quaternion_to_yaw(quats)
+        dt = self.action_repeat * float(self.mj_model.opt.timestep)
+        wz = _batch_angle_wrap(yaws - self._prev_yaws) / dt
+        self._prev_yaws = yaws.copy()
 
         cos_y = np.cos(yaws)
         sin_y = np.sin(yaws)
         body_vx = cos_y * vel_world[:, 0] + sin_y * vel_world[:, 1]
         body_vy = -sin_y * vel_world[:, 0] + cos_y * vel_world[:, 1]
 
-        closest_idx, cte = self._batch_track_features(positions)
-        progress = self._batch_progress(positions)
+        closest_idx, cte = self._batch_local_track_features(positions)
+        progress = self.raceline_cum_dist[closest_idx]
         progress_delta = progress - self._prev_progress
 
         # wraparound
@@ -356,18 +354,11 @@ class FTGrandPrixWarpEnv(VecEnv):
         lap_done = (wrap_fwd) & (self._lap_progress_accumulated > self.track_length * 0.8)
         if lap_done.any():
             lap_steps = self._step_counts[lap_done] - self._lap_start_steps[lap_done]
-            step_time = self.action_repeat * self.mj_model.opt.timestep
-            lap_times = lap_steps * step_time
-            # faster lap = bigger bonus (baseline ~200 for a 30s lap)
-            self._lap_bonus[lap_done] = 200.0 * (30.0 / np.maximum(lap_times, 5.0))
+            lap_times = lap_steps * dt
+            # strong speed bonus for shaving seconds below 25s
+            self._lap_bonus[lap_done] = 20.0 + 30.0 * np.maximum(0.0, (25.0 - lap_times) / 10.0)
             self._lap_start_steps[lap_done] = self._step_counts[lap_done]
             self._lap_progress_accumulated[lap_done] = 0.0
-
-        lookahead_idx = (closest_idx + self.LOOKAHEAD_WAYPOINTS) % self.n_waypoints
-
-        heading_error = _batch_angle_wrap(
-            yaws - self.raceline_headings[lookahead_idx]
-        )
 
         # termination
         off_track = cte > self.OFF_TRACK_DIST
@@ -375,7 +366,7 @@ class FTGrandPrixWarpEnv(VecEnv):
         nan_state = np.isnan(positions).any(axis=1) | np.isnan(vel_world).any(axis=1)
         off_track = off_track | nan_state
 
-        no_progress = progress_delta <= 0.01
+        no_progress = progress_delta <= 0.005
         self._no_progress_counts[no_progress] += 1
         self._no_progress_counts[~no_progress] = 0
         stuck = self._no_progress_counts > self.NO_PROGRESS_PATIENCE
@@ -392,18 +383,16 @@ class FTGrandPrixWarpEnv(VecEnv):
             body_vx = np.where(nan_state, 0.0, body_vx)
             body_vy = np.where(nan_state, 0.0, body_vy)
             cte = np.where(nan_state, self.OFF_TRACK_DIST, cte)
-            heading_error = np.where(nan_state, 0.0, heading_error)
             wz = np.where(nan_state, 0.0, wz)
 
-        curvature = self.raceline_curvature[lookahead_idx]
         rewards = self._compute_rewards(
-            progress_delta, body_vx, cte, heading_error,
-            actions, off_track, stuck, curvature,
+            progress_delta, cte, actions, off_track, stuck,
         )
         rewards += self._lap_bonus
 
         obs = self._build_obs(sensordata, body_vx, body_vy, wz, actions[:, 0])
 
+        self._closest_indices = np.where(nan_state, self._closest_indices, closest_idx)
         clean_progress = np.where(nan_state, self._prev_progress, progress)
         self._prev_progress = clean_progress.copy()
         self._prev_actions = actions.copy()
@@ -441,20 +430,20 @@ class FTGrandPrixWarpEnv(VecEnv):
             with _suppress_stderr():
                 mjwarp.forward(self.mjw_model, self.mjw_data)
 
-            new_obs = self._compute_obs()
-            obs[done_indices] = new_obs[done_indices]
-
+            # reset per-env tracking state BEFORE building reset obs
             for j, i in enumerate(done_indices):
-                idx = wp_indices[j]
-                pos = self.raceline[idx]
-                self._prev_progress[i] = self.raceline_cum_dist[
-                    np.linalg.norm(self.raceline - pos, axis=1).argmin()
-                ]
+                idx = int(wp_indices[j])
+                self._closest_indices[i] = idx
+                self._prev_progress[i] = self.raceline_cum_dist[idx]
+                self._prev_yaws[i] = self.raceline_headings[idx]
                 self._prev_actions[i] = 0.0
                 self._step_counts[i] = 0
                 self._no_progress_counts[i] = 0
                 self._lap_progress_accumulated[i] = 0.0
                 self._lap_start_steps[i] = 0
+
+            new_obs = self._compute_obs(wz_override=np.zeros(self.num_envs, dtype=np.float64))
+            obs[done_indices] = new_obs[done_indices]
 
         return (
             obs,
@@ -497,7 +486,7 @@ class FTGrandPrixWarpEnv(VecEnv):
         src = wp.array(ctrl_np.astype(np.float32), dtype=wp.float32, device="cuda:0")
         wp.copy(self.mjw_data.ctrl, src)
 
-    def _compute_obs(self):
+    def _compute_obs(self, wz_override=None):
         sensordata = self.mjw_data.sensordata.numpy()
         qpos = self.mjw_data.qpos.numpy()
         qvel = self.mjw_data.qvel.numpy()
@@ -508,7 +497,7 @@ class FTGrandPrixWarpEnv(VecEnv):
 
         va = self.qvel_adr
         vel_world = qvel[:, va : va + 2]
-        wz = qvel[:, va + 5]
+        wz = wz_override if wz_override is not None else np.zeros(self.num_envs, dtype=np.float64)
 
         cos_y = np.cos(yaws)
         sin_y = np.sin(yaws)
@@ -536,37 +525,22 @@ class FTGrandPrixWarpEnv(VecEnv):
         np.nan_to_num(obs, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
         return np.clip(obs, -1.0, 1.0)
 
-    def _compute_rewards(
-        self, progress_delta, body_vx, cte, heading_error,
-        actions, off_track, stuck, curvature,
-    ):
-        rewards = np.zeros(self.num_envs, dtype=np.float64)
-
-        rewards += 50.0 * progress_delta                            # progress
-        rewards += 2.0 * np.maximum(body_vx, 0.0)                   # speed
-        rewards += np.where(body_vx < 0.5, -2.0, 0.0)              # don't crawl
-        rewards -= 2.0 * cte ** 2                                   # stay on raceline
-        rewards -= 0.5 * np.abs(heading_error)                      # face forward
+    def _compute_rewards(self, progress_delta, cte, actions, off_track, stuck):
+        # High-pace time-optimal reward: cruising below 1.5 m/s yields <= 0;
+        # faster laps earn sharply higher per-step + lap-time bonuses.
+        rewards = 3.0 * progress_delta
+        rewards -= 0.18
         steer_delta = np.abs(actions[:, 0] - self._prev_actions[:, 0])
-        rewards -= 0.005 * steer_delta                              # smooth steering
-        rewards[off_track] -= 300.0                                  # crash
-        rewards[stuck] -= 150.0                                      # stuck
-        rewards -= 1.0 * curvature * np.maximum(body_vx, 0.0)       # don't yolo into corners
-        rewards += 20.0 * curvature * np.maximum(progress_delta, 0.0)  # commit to turns
-
+        rewards -= 0.015 * steer_delta
+        rewards[off_track] -= 15.0
+        rewards[stuck] -= 8.0
         return rewards
 
-    def _batch_track_features(self, positions):
-        dists = np.linalg.norm(
-            positions[:, None, :] - self.raceline[None, :, :], axis=2
-        )
-        closest_idx = dists.argmin(axis=1)
-        cte = dists[np.arange(self.num_envs), closest_idx]
-        return closest_idx, cte
-
-    def _batch_progress(self, positions):
-        dists = np.linalg.norm(
-            positions[:, None, :] - self.raceline[None, :, :], axis=2
-        )
-        closest_idx = dists.argmin(axis=1)
-        return self.raceline_cum_dist[closest_idx]
+    def _batch_local_track_features(self, positions):
+        offsets = np.arange(-10, 26, dtype=np.int32)[None, :]
+        cand_idx = (self._closest_indices[:, None] + offsets) % self.n_waypoints
+        cand_pos = self.raceline[cand_idx]  # (n_envs, W, 2)
+        dists = np.linalg.norm(positions[:, None, :] - cand_pos, axis=2)
+        best = dists.argmin(axis=1)
+        row_idx = np.arange(self.num_envs)
+        return cand_idx[row_idx, best], dists[row_idx, best]

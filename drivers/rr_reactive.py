@@ -47,7 +47,8 @@ class Driver:
         return math.pow(distance_to_wall*22, 0.70)
 
     def _set_speed(self, state, target_speed):
-        speed = state.velocity[0]
+        vx, vy = state.velocity[0], state.velocity[1]
+        speed = math.cos(state.yaw) * vx + math.sin(state.yaw) * vy
         error = target_speed - speed
         if error < 0:
             return self.BRAKE_KP * error

@@ -11,9 +11,10 @@ from gymnasium import spaces
 import mujoco
 
 
-def _extract_path(svg_path, points=100):
+def _extract_path(svg_path, points=200):
     import xml.etree.ElementTree as ET
-    import re, svg.path as svgp
+    import re
+    import svg.path as svgp
     root = ET.parse(svg_path).getroot()
     ns = re.match(r"\{(.+)\}", root.tag)
     ns = "{" + ns.group(1) + "}" if ns else ""
@@ -42,36 +43,37 @@ def _euler_to_quat(yaw, pitch=0.0, roll=0.0):
 
 
 def _angle_wrap(a):
-    return (a + math.pi) % (2 * math.pi) - math.pi
+    return (a + math.pi) % (2.0 * math.pi) - math.pi
 
 
 class FTGrandPrixEnv(gym.Env):
     # obs (94-dim):
-    #   [0:90]  lidar distances, clipped and normalised to [0,1]
-    #   [90]    forward velocity / max_speed
-    #   [91]    lateral velocity / max_speed
-    #   [92]    angular velocity / pi
-    #   [93]    last steering command / steer_max
+    #   [0:90]  lidar distances (-1 no-hit -> MAX_RANGE), clipped and normalised to [0,1]
+    #   [90]    body-frame forward velocity / max_speed
+    #   [91]    body-frame lateral velocity / max_speed
+    #   [92]    finite-difference yaw rate / pi
+    #   [93]    last steering command [-1, 1]
     #
     # action (2-dim, each [-1, 1]):
     #   [0] steering  (scaled to [-steer_max, steer_max])
-    #   [1] speed     (scaled to [0, max_speed])
+    #   [1] speed     (scaled linearly to [0, max_speed])
 
     metadata = {"render_modes": []}
 
     MAX_RANGE = 10.0
-    STEER_MAX = 0.4189
-    MAX_SPEED = 7.0
-    ACTION_REPEAT = 20        # 500Hz / 20 = 25Hz decisions
-    MAX_EPISODE_STEPS = 1000  # ~40s sim time
-    OFF_TRACK_DIST = 1.5
-    NO_PROGRESS_PATIENCE = 100
+    STEER_MAX = 0.8
+    MAX_SPEED = 20.0
+    ACTION_REPEAT = 10        # 250Hz / 10 = 25Hz decisions (mushr timestep=0.004)
+    MAX_EPISODE_STEPS = 2000  # 80s sim time at 25Hz
+    OFF_TRACK_DIST = 1.6
+    NO_PROGRESS_PATIENCE = 75
 
     def __init__(
         self,
         project_root=None,
         track="track",
         max_speed=None,
+        steer_max=None,
         action_repeat=None,
         randomise_start=True,
         track_dirs=None,
@@ -86,6 +88,8 @@ class FTGrandPrixEnv(gym.Env):
 
         if max_speed is not None:
             self.MAX_SPEED = max_speed
+        if steer_max is not None:
+            self.STEER_MAX = steer_max
         if action_repeat is not None:
             self.ACTION_REPEAT = action_repeat
 
@@ -102,11 +106,16 @@ class FTGrandPrixEnv(gym.Env):
         self.observation_space = spaces.Box(-1.0, 1.0, shape=(obs_dim,), dtype=np.float32)
         self.action_space = spaces.Box(-1.0, 1.0, shape=(2,), dtype=np.float32)
 
+        self._closest_idx = 0
         self._prev_progress = 0.0
+        self._prev_yaw = 0.0
         self._prev_action = np.zeros(2, dtype=np.float32)
         self._step_count = 0
-        self._stuck_count = 0
+        self._no_progress_count = 0
         self._total_laps = 0
+        self._lap_start_step = 0
+        self._lap_times = []
+        self._lap_progress_accumulated = 0.0
 
     def _pick_track_name(self, track_dir):
         return os.path.basename(track_dir.rstrip("/"))
@@ -116,14 +125,16 @@ class FTGrandPrixEnv(gym.Env):
         model_path = os.path.join(rendered_dir, "car_training.xml")
         if not os.path.exists(model_path):
             model_path = os.path.join(rendered_dir, "car.xml")
-        meta_path = os.path.join(rendered_dir, "car.json")
+        meta_path = os.path.join(rendered_dir, "car_training.json")
+        if not os.path.exists(meta_path):
+            meta_path = os.path.join(rendered_dir, "car.json")
 
         with open(meta_path) as f:
             self.mjcf_meta = json.load(f)
 
         self.model = mujoco.MjModel.from_xml_path(model_path)
         self.data = mujoco.MjData(self.model)
-        self.n_rangefinders = self.mjcf_meta["rangefinders"]
+        self.n_rangefinders = self.mjcf_meta.get("rangefinders", 90)
 
         self._setup_ids()
 
@@ -203,10 +214,10 @@ class FTGrandPrixEnv(gym.Env):
         self._current_track_name = track_name
 
     def _setup_ids(self):
-        self.sensor_ids = np.array([
-            self.model.sensor(f"rangefinder #0.#{j}").id
+        self.sensor_addrs = np.array([
+            self.model.sensor_adr[self.model.sensor(f"rangefinder #0.#{j}").id]
             for j in range(self.n_rangefinders)
-        ])
+        ], dtype=np.int32)
         self.fwd_actuator = self.model.actuator("forward #0").id
         self.turn_actuator = self.model.actuator("turn #0").id
 
@@ -221,8 +232,8 @@ class FTGrandPrixEnv(gym.Env):
         self.raceline_headings = np.arctan2(diffs[:, 1], diffs[:, 0])
 
         seg_lens = np.linalg.norm(diffs, axis=1)
-        self.raceline_cum_dist = np.concatenate([[0], np.cumsum(seg_lens)])
-        self.track_length = self.raceline_cum_dist[-1]
+        self.raceline_cum_dist = np.concatenate([[0.0], np.cumsum(seg_lens)])
+        self.track_length = float(self.raceline_cum_dist[-1])
 
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
@@ -235,23 +246,25 @@ class FTGrandPrixEnv(gym.Env):
         mujoco.mj_resetData(self.model, self.data)
 
         if self.randomise_start:
-            idx = self.np_random.integers(0, self.n_waypoints)
+            idx = int(self.np_random.integers(0, self.n_waypoints))
         else:
             idx = 10
 
         pos = self.raceline[idx]
-        heading = self.raceline_headings[idx]
+        heading = float(self.raceline_headings[idx])
         quat = _euler_to_quat(heading)
 
         joint = self.data.joint("car #0")
         joint.qpos[:2] = pos
-        joint.qpos[2] = 0.1
+        joint.qpos[2] = 0.04
         joint.qpos[3:] = quat
-        joint.qvel[:] = 0
+        joint.qvel[:] = 0.0
 
         mujoco.mj_forward(self.model, self.data)
 
-        self._prev_progress = self._progress_along_track(pos)
+        self._closest_idx = idx
+        self._prev_progress = float(self.raceline_cum_dist[idx])
+        self._prev_yaw = heading
         self._prev_action = np.zeros(2, dtype=np.float32)
         self._step_count = 0
         self._no_progress_count = 0
@@ -260,58 +273,74 @@ class FTGrandPrixEnv(gym.Env):
         self._lap_times = []
         self._lap_progress_accumulated = 0.0
 
-        return self._get_obs(), {}
+        return self._get_obs(wz=0.0), {}
 
     def step(self, action):
         action = np.clip(action, -1.0, 1.0).astype(np.float32)
 
-        steering = action[0] * self.STEER_MAX
-        speed = (action[1] + 1.0) / 2.0 * self.MAX_SPEED
+        steering = float(action[0]) * self.STEER_MAX
+        speed = (float(action[1]) + 1.0) / 2.0 * self.MAX_SPEED
 
-        for _ in range(self.ACTION_REPEAT):
-            self.data.ctrl[self.fwd_actuator] = speed
-            self.data.ctrl[self.turn_actuator] = steering
-            mujoco.mj_step(self.model, self.data)
+        self.data.ctrl[self.fwd_actuator] = speed
+        self.data.ctrl[self.turn_actuator] = steering
+
+        # skip unused lidar raycasts on intermediate substeps (exact same physics)
+        sensor_bit = int(mujoco.mjtDisableBit.mjDSBL_SENSOR)
+        if self.ACTION_REPEAT > 1:
+            self.model.opt.disableflags |= sensor_bit
+            for _ in range(self.ACTION_REPEAT - 1):
+                mujoco.mj_step(self.model, self.data)
+            self.model.opt.disableflags &= ~sensor_bit
+        mujoco.mj_step(self.model, self.data)
 
         self._step_count += 1
 
         joint = self.data.joint("car #0")
         pos = joint.qpos[:2].copy()
         yaw = _quaternion_to_yaw(*joint.qpos[3:])
-        vx = joint.qvel[0]
-        vy = joint.qvel[1]
-        wz = joint.qvel[5]
+        vx = float(joint.qvel[0])
+        vy = float(joint.qvel[1])
 
-        # body-frame velocity
+        dt = self.ACTION_REPEAT * float(self.model.opt.timestep)
+        wz = _angle_wrap(yaw - self._prev_yaw) / dt
+        self._prev_yaw = yaw
+
         cos_y, sin_y = math.cos(yaw), math.sin(yaw)
         body_vx = cos_y * vx + sin_y * vy
-        body_vy = -sin_y * vx + cos_y * vy
 
-        closest_idx, cte = self._track_features(pos)
-        progress = self._progress_along_track(pos)
-        progress_delta = progress - self._prev_progress
+        nan_state = bool(np.isnan(pos).any() or np.isnan(vx) or np.isnan(vy))
+        if nan_state:
+            closest_idx, cte = self._closest_idx, self.OFF_TRACK_DIST + 1.0
+            progress_delta = 0.0
+            body_vx = 0.0
+            wz = 0.0
+            lap_completed = False
+        else:
+            closest_idx, cte = self._local_track_features(pos)
+            self._closest_idx = closest_idx
+            progress = float(self.raceline_cum_dist[closest_idx])
+            progress_delta = progress - self._prev_progress
 
-        # handle wraparound
-        if progress_delta < -self.track_length / 2:
-            progress_delta += self.track_length
-            if self._lap_progress_accumulated > self.track_length * 0.8:
-                self._total_laps += 1
-                lap_steps = self._step_count - self._lap_start_step
-                lap_time = lap_steps * self.ACTION_REPEAT * self.model.opt.timestep
-                self._lap_times.append(lap_time)
-                self._lap_start_step = self._step_count
-                self._lap_progress_accumulated = 0.0
-                print(f"[env] Lap {self._total_laps} completed in {lap_time:.1f}s")
-        elif progress_delta > self.track_length / 2:
-            progress_delta -= self.track_length
+            lap_completed = False
+            if progress_delta < -self.track_length / 2.0:
+                progress_delta += self.track_length
+                if self._lap_progress_accumulated > self.track_length * 0.8:
+                    self._total_laps += 1
+                    lap_completed = True
+                    lap_steps = self._step_count - self._lap_start_step
+                    lap_time = lap_steps * dt
+                    self._lap_times.append(lap_time)
+                    self._lap_start_step = self._step_count
+                    self._lap_progress_accumulated = 0.0
+            elif progress_delta > self.track_length / 2.0:
+                progress_delta -= self.track_length
 
-        if progress_delta > 0:
-            self._lap_progress_accumulated += progress_delta
+            if progress_delta > 0.0:
+                self._lap_progress_accumulated += progress_delta
+            self._prev_progress = progress
 
-        heading_error = _angle_wrap(yaw - self.raceline_headings[closest_idx])
-
-        off_track = cte > self.OFF_TRACK_DIST
-        if progress_delta <= 0.01:
+        off_track = nan_state or (cte > self.OFF_TRACK_DIST)
+        if progress_delta <= 0.005:
             self._no_progress_count += 1
         else:
             self._no_progress_count = 0
@@ -322,18 +351,15 @@ class FTGrandPrixEnv(gym.Env):
         truncated = timeout
 
         reward = self._compute_reward(
-            progress_delta, body_vx, cte, heading_error,
-            action, off_track, stuck,
+            progress_delta, cte, action, off_track, stuck, lap_completed,
         )
 
-        self._prev_progress = progress
         self._prev_action = action.copy()
+        obs = self._get_obs(wz=wz)
 
-        obs = self._get_obs()
         info = {
             "progress_delta": progress_delta,
             "cte": cte,
-            "heading_error": heading_error,
             "speed": body_vx,
             "laps": self._total_laps,
             "lap_times": self._lap_times.copy(),
@@ -341,47 +367,47 @@ class FTGrandPrixEnv(gym.Env):
             "off_track": off_track,
             "stuck": stuck,
         }
-        return obs, reward, terminated, truncated, info
+        return obs, float(reward), terminated, truncated, info
 
-    def _get_obs(self):
-        lidar = self.data.sensordata[self.sensor_ids].copy()
+    def _get_obs(self, wz):
+        lidar = self.data.sensordata[self.sensor_addrs].copy()
+        lidar = np.where(lidar < 0.0, self.MAX_RANGE, lidar)
         lidar = np.clip(lidar, 0.0, self.MAX_RANGE) / self.MAX_RANGE
 
         joint = self.data.joint("car #0")
         yaw = _quaternion_to_yaw(*joint.qpos[3:])
-        vx_w, vy_w = joint.qvel[0], joint.qvel[1]
+        vx_w, vy_w = float(joint.qvel[0]), float(joint.qvel[1])
         cos_y, sin_y = math.cos(yaw), math.sin(yaw)
         body_vx = (cos_y * vx_w + sin_y * vy_w) / self.MAX_SPEED
         body_vy = (-sin_y * vx_w + cos_y * vy_w) / self.MAX_SPEED
-        wz = joint.qvel[5] / math.pi
+        wz_norm = wz / math.pi
+        steer_norm = float(self._prev_action[0])
 
-        steer_norm = self._prev_action[0]
-
-        obs = np.concatenate([lidar, [body_vx, body_vy, wz, steer_norm]]).astype(np.float32)
+        obs = np.concatenate([
+            lidar,
+            np.array([body_vx, body_vy, wz_norm, steer_norm], dtype=np.float32),
+        ]).astype(np.float32)
+        np.nan_to_num(obs, copy=False, nan=0.0, posinf=1.0, neginf=-1.0)
         return np.clip(obs, -1.0, 1.0)
 
-    def _compute_reward(self, progress_delta, body_vx, cte, heading_error,
-                        action, off_track, stuck):
-        reward = 0.0
-        reward += 1.0                                # survival
-        reward += 20.0 * progress_delta              # go fast
-        reward += 0.5 * max(body_vx, 0.0)            # speed bonus
-        reward -= 0.2 * cte ** 2                     # stay on raceline
-        reward -= 0.1 * abs(heading_error)            # face forward
-        steer_delta = abs(action[0] - self._prev_action[0])
-        reward -= 0.05 * steer_delta                 # smooth steering
+    def _compute_reward(self, progress_delta, cte, action, off_track, stuck, lap_completed):
+        # Pure time-optimal racing reward: maximize progress per step, no centerline penalty
+        # so the agent can cut apexes freely, plus a small time cost per step to push pace.
+        reward = 3.0 * progress_delta
+        reward -= 0.05  # time pressure: finish meters in fewer steps
+        reward -= 0.015 * abs(float(action[0] - self._prev_action[0]))
+        if lap_completed:
+            reward += 15.0
         if off_track:
-            reward -= 50.0
+            reward -= 15.0
         if stuck:
-            reward -= 20.0
+            reward -= 8.0
         return reward
 
-    def _track_features(self, pos):
-        dists = np.linalg.norm(self.raceline - pos, axis=1)
-        idx = dists.argmin()
-        return idx, dists[idx]
-
-    def _progress_along_track(self, pos):
-        dists = np.linalg.norm(self.raceline - pos, axis=1)
-        idx = dists.argmin()
-        return self.raceline_cum_dist[idx]
+    def _local_track_features(self, pos):
+        # search locally around previous waypoint to avoid hairpin teleportation
+        offsets = np.arange(-10, 26)
+        cand_idx = (self._closest_idx + offsets) % self.n_waypoints
+        dists = np.linalg.norm(self.raceline[cand_idx] - pos, axis=1)
+        best = int(dists.argmin())
+        return int(cand_idx[best]), float(dists[best])
