@@ -19,6 +19,7 @@ MAX_SPEED = 20.0
 MAX_RANGE = 20.0
 ACTION_REPEAT = 5
 TIMESTEP = 0.004
+TTC_SHIELD = True
 _ACTIVATION = "relu"
 _SQUASH_OUTPUT = True
 _OBS_MEAN = None
@@ -168,13 +169,41 @@ def _gap_follow(ranges):
     return speed, steering
 
 
+def _apply_ttc_shield(ranges, body_vx, steering, speed):
+    """Lightweight front-cone proximity / TTC nudge to avoid rear-ending slower cars.
+    Only activates when an object in the narrow front cone is closing rapidly (< 0.85m
+    or TTC < 0.30s), so solo laps with clear sightlines are unaffected.
+    """
+    r = np.asarray(ranges, dtype=np.float32)
+    r = np.where(r < 0.0, MAX_RANGE, r)
+    n = len(r)
+    center = n // 2  # forward beam (idx 45 for 90 rays)
+    # narrow front cone +-24 deg (+-6 beams)
+    front = r[center - 6 : center + 7]
+    min_front = float(np.min(front))
+    ttc = min_front / max(body_vx, 0.5)
+
+    if min_front < 0.85 and (ttc < 0.35 or min_front < 0.45):
+        # compare left vs right mid-front sectors (+-24..68 deg) to steer toward open gap
+        left_gap = float(np.mean(r[center + 6 : center + 18]))
+        right_gap = float(np.mean(r[center - 18 : center - 6]))
+        urgency = float(np.clip((0.85 - min_front) / 0.55, 0.0, 1.0))
+        avoid_dir = 1.0 if left_gap >= right_gap else -1.0
+        steering = float(np.clip(steering + avoid_dir * 0.45 * urgency, -STEER_MAX, STEER_MAX))
+        # trim speed proportionally when very close to prevent ramping/flipping
+        if min_front < 0.55:
+            speed = min(speed, max(1.5, speed * (min_front / 0.55)))
+    return steering, speed
+
+
 class Driver:
-    def __init__(self):
+    def __init__(self, use_ttc_shield=None):
         self.prev_raw_steer = 0.0
         self._prev_yaw = None
         self._step_count = 0
         self._held_speed = 0.0
         self._held_steering = 0.0
+        self.use_ttc_shield = TTC_SHIELD if use_ttc_shield is None else use_ttc_shield
 
     def process_lidar(self, ranges, state):
         if not _weights_loaded:
@@ -193,6 +222,10 @@ class Driver:
             raw_action = _forward(obs)
             self.prev_raw_steer = float(np.clip(raw_action[0], -1.0, 1.0))
             steering, speed = _scale_action(raw_action)
+
+            if self.use_ttc_shield:
+                body_vx = math.cos(yaw) * float(state.velocity[0]) + math.sin(yaw) * float(state.velocity[1])
+                steering, speed = _apply_ttc_shield(ranges, body_vx, steering, speed)
 
             self._held_speed = speed
             self._held_steering = steering
