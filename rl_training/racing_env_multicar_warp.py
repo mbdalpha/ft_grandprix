@@ -339,11 +339,11 @@ class FTGrandPrixMultiCarWarpEnv(VecEnv):
             d_0c = np.linalg.norm(pos0 - posc, axis=1)
             min_opp_dist = np.minimum(min_opp_dist, d_0c)
 
-            # Opponent flip detection
+            # Opponent flip detection (only credited to Car #0 when it is right there)
             is_flipped = up_zc < 0.55
             new_flip = is_flipped & (~self._opp_flipped[:, c - 1])
             self._opp_flipped[:, c - 1] |= is_flipped
-            newly_flipped += new_flip.astype(np.int32)
+            newly_flipped += (new_flip & (d_0c < 1.5)).astype(np.int32)
 
             # Opponent knocked far off track while Car #0 is nearby (< 2.5m)
             opp_cte = np.linalg.norm(posc - self.raceline[self._closest_indices[:, c]], axis=1)
