@@ -7,7 +7,7 @@ This is the code I wrote in preparation for Formula Trinity X OpenAI's AI GP. Th
 - **rr_reactive.py** — PID wall-follower. estimates the car's angle relative to the walls using two pairs of lidar beams and uses a PID controller to stay centered. speed is based on distance to the wall ahead. this is the driver I used in the competition.
 - **rr_follow_the_gap.py** — follow-the-gap with wall avoidance and corner anticipation. tracks which direction the gap is shifting over time to steer into corners early.
 - **follow_the_gap.py** — basic follow-the-gap with a dead-reckoning map built from lidar. plots the walls and trajectory with matplotlib.
-- **rl_driver.py** — numpy inference driver for the PPO-trained policy network, with a time-to-collision shield for racing other cars and a gap-follow fallback if no weights are loaded. the trained weights aren't in the repo, so train and export your own first.
+- **rl_driver.py** — numpy inference driver for the PPO-trained policy network, with a time-to-collision shield for racing other cars and a gap-follow fallback if no weights are loaded. loads the final driver's weights from rl_weights.npz.
 
 ## rl_training
 

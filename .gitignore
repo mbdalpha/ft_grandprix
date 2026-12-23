@@ -22,7 +22,6 @@ tb_logs/
 # Local config/results
 aigp_settings.json
 bench_results.txt
-drivers/rl_weights.npz
 
 # Misc
 final_racing_model_warp.zip
